@@ -1,11 +1,15 @@
 use gpui::{
-    px, size, App, AppContext, Application, Bounds, SharedString, TitlebarOptions, WindowBounds,
-    WindowOptions,
+    App, AppContext, Application, Bounds, SharedString, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
 };
 
 mod components;
+mod keyword_mute;
+mod mute_media;
+mod mute_panel;
 mod panels;
 mod shell;
+mod text_input;
 mod theme;
 
 use shell::Shell;
@@ -15,8 +19,7 @@ fn main() {
     {
         let is_wsl = std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft"));
-        let x11_configured =
-            std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+        let x11_configured = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
         let wayland_configured =
             std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty());
 
@@ -32,6 +35,7 @@ fn main() {
     }
 
     Application::new().run(|cx: &mut App| {
+        text_input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(960.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
