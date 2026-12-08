@@ -9,7 +9,7 @@ use crate::{
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, HighlightStyle, ListAlignment, ListState,
     MouseButton, PathPromptOptions, Pixels, Point, ScrollHandle, StyledText, Window, canvas, div,
-    fill, img, list, point, prelude::*, px, size,
+    fill, img, list, point, prelude::*, px, relative, size,
 };
 use std::{
     cell::Cell,
@@ -20,17 +20,26 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
-#[derive(Default)]
 struct SearchProgress {
     paused: AtomicBool,
-    done: AtomicU64,
-    total: AtomicU64,
+    times: Mutex<(u64, u64)>,
+    started: Instant,
+}
+
+impl Default for SearchProgress {
+    fn default() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            times: Mutex::new((0, 0)),
+            started: Instant::now(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -155,12 +164,15 @@ pub(crate) struct MutePanel {
 }
 
 fn clock(ms: u64) -> String {
+    format!("{}.{:03}", clock_seconds(ms), ms % 1000)
+}
+
+fn clock_seconds(ms: u64) -> String {
     format!(
-        "{:02}:{:02}:{:02}.{:03}",
+        "{:02}:{:02}:{:02}",
         ms / 3_600_000,
         ms / 60_000 % 60,
         ms / 1000 % 60,
-        ms % 1000
     )
 }
 
@@ -558,9 +570,8 @@ impl MutePanel {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    speech::transcribe(&media, &state.paused, |done, total| {
-                        state.total.store(total, Ordering::Relaxed);
-                        state.done.store(done, Ordering::Relaxed);
+                    speech::transcribe(&media, &state.paused, |position, newly_recognized| {
+                        *state.times.lock().unwrap() = (position, newly_recognized);
                     })
                 })
                 .await;
@@ -2084,31 +2095,64 @@ impl MutePanel {
             )
     }
 
-    fn progress_message(&self) -> String {
-        self.search
-            .as_ref()
-            .map(|p| {
-                let (done, total) = (
-                    p.done.load(Ordering::Relaxed),
-                    p.total.load(Ordering::Relaxed),
-                );
-                if p.paused.load(Ordering::Relaxed) {
-                    "正在保存本段识别结果…".into()
-                } else if total > 0 {
-                    format!("正在识别，第 {} / {total} 段", (done + 1).min(total))
-                } else {
-                    "正在识别第 1 段…".into()
-                }
+    fn render_search_progress(&self, window: &Window) -> impl IntoElement {
+        let colors = window.theme().colors;
+        let view = div().w_full().text_sm().text_color(colors.muted_foreground);
+        let Some(search) = self.search.as_ref() else {
+            return view.child(self.status.clone());
+        };
+        let total = self.duration().max(1);
+        let (position, newly_recognized) = *search.times.lock().unwrap();
+        let position = position.min(total);
+        let fraction = position as f32 / total as f32;
+        let tenths_percent = u128::from(position) * 1000 / u128::from(total);
+        let elapsed = search.started.elapsed();
+        let detail = if search.paused.load(Ordering::Relaxed) {
+            Some("当前一段处理完后暂停，已完成的结果会保存".to_owned())
+        } else if newly_recognized >= 180_000
+            && elapsed >= Duration::from_secs(15)
+            && position < total
+        {
+            let estimate = (elapsed.as_secs_f64() * (total - position) as f64
+                / newly_recognized as f64) as u64;
+            Some(format!(
+                "预计还需 {}",
+                clock_seconds(estimate.saturating_mul(1000))
+            ))
+        } else {
+            None
+        };
+
+        view.flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
+                    .child(format!(
+                        "已分析 {} / {}",
+                        clock_seconds(position),
+                        clock_seconds(total)
+                    ))
+                    .child(format!("{}.{}%", tenths_percent / 10, tenths_percent % 10)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(8.))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(colors.muted)
+                    .child(div().h_full().w(relative(fraction)).bg(colors.primary)),
+            )
+            .when_some(detail, |view, detail| {
+                view.child(div().text_xs().child(detail))
             })
-            .unwrap_or_else(|| self.status.clone())
     }
 
-    fn render_analyzing_step(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-        progress: String,
-    ) -> impl IntoElement {
+    fn render_analyzing_step(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = window.theme().colors;
         div()
             .flex_1()
@@ -2140,12 +2184,7 @@ impl MutePanel {
                                 "查找并消音"
                             }),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(colors.muted_foreground)
-                            .child(progress),
-                    )
+                    .child(self.render_search_progress(window))
                     .when_some(self.search.as_ref(), |view, search| {
                         view.child(
                             Button::new("pause", "暂停分析")
@@ -2179,10 +2218,7 @@ impl Render for MutePanel {
                 .into_any_element();
         }
         if !self.review_ready {
-            let progress = self.progress_message();
-            return self
-                .render_analyzing_step(window, cx, progress)
-                .into_any_element();
+            return self.render_analyzing_step(window, cx).into_any_element();
         }
         let colors = window.theme().colors;
         let loaded = self.media.is_some();
@@ -2297,8 +2333,6 @@ impl Render for MutePanel {
             },
         )
         .size_full();
-
-        let progress = self.progress_message();
 
         let checked = self.hits.iter().filter(|hit| hit.checked).count();
         let pending = keyword_mute::merge(
@@ -2431,15 +2465,13 @@ impl Render for MutePanel {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(colors.muted_foreground)
-                                .child(progress),
+                                .child(self.render_search_progress(window)),
                         )
-                        .when(self.search.is_some(), |row| {
+                        .when_some(self.search.as_ref(), |row, search| {
                             row.child(
                                 Button::new("pause", "暂停分析")
                                     .variant(ButtonVariant::Outline)
+                                    .disabled(search.paused.load(Ordering::Relaxed))
                                     .on_click(cx.listener(|ui, _, _, cx| {
                                         if let Some(p) = &ui.search {
                                             p.paused.store(true, Ordering::Relaxed);

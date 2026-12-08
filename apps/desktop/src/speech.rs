@@ -6,13 +6,15 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::Write,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 const STEP: u64 = 90_000;
 const OVERLAP: u64 = 2_000;
+const BATCH_SIZE: usize = 6;
 const MODEL: &str = "ggml-small.bin";
 
 fn executable(name: &str) -> Option<PathBuf> {
@@ -78,6 +80,185 @@ fn fingerprint(path: &Path) -> Result<Value, String> {
     ]))
 }
 
+struct Chunk {
+    index: u64,
+    start: u64,
+    through: u64,
+    origin: u64,
+    end: u64,
+    cache: PathBuf,
+}
+
+impl Chunk {
+    fn new(index: u64, duration: u64, folder: &Path, path_id: u64) -> Self {
+        let start = index * STEP;
+        let through = (start + STEP).min(duration);
+        Self {
+            index,
+            start,
+            through,
+            origin: start.saturating_sub(OVERLAP),
+            end: (through + OVERLAP).min(duration),
+            cache: folder.join(format!("{path_id:016x}-{index}.json")),
+        }
+    }
+
+    fn wav(&self, folder: &Path) -> PathBuf {
+        folder.join(format!("segment-{}.wav", self.index))
+    }
+
+    fn output(&self, folder: &Path) -> PathBuf {
+        folder.join(format!("transcript-{}", self.index))
+    }
+
+    fn extract(&self, media: &Media, folder: &Path) -> Result<(), String> {
+        media::checked(
+            media::ffmpeg()
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-ss",
+                    &media::seconds(self.origin),
+                    "-i",
+                ])
+                .arg(&media.path)
+                .args([
+                    "-t",
+                    &media::seconds(self.end - self.origin),
+                    "-map",
+                    "0:a:0",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(self.wav(folder)),
+        )?;
+        Ok(())
+    }
+
+    fn save(&self, folder: &Path, key: &Value) -> Result<Vec<Segment>, String> {
+        let bytes = fs::read(self.output(folder).with_extension("json"))
+            .map_err(|err| format!("无法读取第 {} 段识别结果：{err}", self.index + 1))?;
+        let transcript = keyword_mute::decode_transcript(&bytes).map_err(|err| err.to_string())?;
+        let segments = keyword_mute::segments(&transcript, self.origin, self.end)?;
+        let mut pending =
+            tempfile::NamedTempFile::new_in(self.cache.parent().expect("cache folder"))
+                .map_err(|err| err.to_string())?;
+        serde_json::to_writer(&mut pending, &json!({"key": key, "result": transcript}))
+            .map_err(|err| err.to_string())?;
+        pending
+            .persist(&self.cache)
+            .map_err(|err| err.to_string())?;
+        Ok(segments)
+    }
+}
+
+enum RecognitionEvent {
+    Progress(u64),
+    Complete,
+}
+
+fn recognize_batch(
+    cli: &Path,
+    model: &Path,
+    folder: &Path,
+    chunks: &[Chunk],
+    pause: &AtomicBool,
+    mut on_event: impl FnMut(&Chunk, RecognitionEvent) -> Result<(), String>,
+) -> Result<bool, String> {
+    let mut command = runtime::command(cli);
+    command.arg("-m").arg(model).args([
+        "-l",
+        "zh",
+        "-ng",
+        "-ojf",
+        "-pp",
+        "-nfa",
+        "-dtw",
+        "small",
+        "--prompt",
+        "以下为简体中文的普通话转录。",
+    ]);
+    for chunk in chunks {
+        command
+            .arg("-f")
+            .arg(chunk.wav(folder))
+            .arg("-of")
+            .arg(chunk.output(folder));
+    }
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("无法启动语音识别程序：{err}"))?;
+    let mut stderr = BufReader::new(child.stderr.take().expect("piped stderr"));
+    let parsed = (|| {
+        let mut line = Vec::new();
+        let mut diagnostic = String::new();
+        let mut chunks = chunks.iter();
+        let mut active = None;
+        while stderr
+            .read_until(b'\n', &mut line)
+            .map_err(|err| err.to_string())?
+            > 0
+        {
+            let text = String::from_utf8_lossy(&line);
+            if let Some((path, _)) = text
+                .strip_prefix("main: processing '")
+                .and_then(|line| line.rsplit_once("' ("))
+            {
+                // The previous JSON file is closed before the CLI starts the next input.
+                if let Some(chunk) = active.take() {
+                    on_event(chunk, RecognitionEvent::Complete)?;
+                }
+                if pause.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                let chunk = chunks.next().ok_or("识别程序返回了额外的音频段")?;
+                if Path::new(path).file_name() != chunk.wav(folder).file_name() {
+                    return Err(format!("识别程序跳过了第 {} 段音频", chunk.index + 1));
+                }
+                active = Some(chunk);
+            } else if let Some(percent) = text
+                .strip_prefix("whisper_print_progress_callback: progress = ")
+                .and_then(|line| line.trim().strip_suffix('%')?.trim().parse::<u64>().ok())
+            {
+                if let Some(chunk) = active {
+                    let at = chunk.origin + (chunk.end - chunk.origin) * percent.min(100) / 100;
+                    on_event(
+                        chunk,
+                        RecognitionEvent::Progress(at.clamp(chunk.start, chunk.through - 1)),
+                    )?;
+                }
+            } else if !text.trim().is_empty() {
+                diagnostic = text.trim().to_owned();
+            }
+            line.clear();
+        }
+        let status = child.wait().map_err(|err| err.to_string())?;
+        if !status.success() {
+            return Err(format!("语音识别失败（{status}）：{diagnostic}"));
+        }
+        if let Some(chunk) = active {
+            on_event(chunk, RecognitionEvent::Complete)?;
+        }
+        if chunks.len() != 0 {
+            return Err("识别程序未处理全部音频段".into());
+        }
+        Ok(true)
+    })();
+    if !matches!(parsed, Ok(true)) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    parsed
+}
+
+/// Reports the analyzed position and the amount newly recognized, in milliseconds.
 pub(crate) fn transcribe(
     media: &Media,
     pause: &AtomicBool,
@@ -100,89 +281,67 @@ pub(crate) fn transcribe(
         .fold(14695981039346656037u64, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(1099511628211)
         });
-    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
-    let wav = dir.path().join("speech.wav");
-    let output = dir.path().join("transcript");
     let total = media.duration.div_ceil(STEP);
     let mut result = Vec::new();
-    for index in 0..total {
+    let mut index = 0;
+    let mut newly_recognized = 0;
+    while index < total {
         if pause.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let origin = (index * STEP).saturating_sub(OVERLAP);
-        let end = ((index + 1) * STEP + OVERLAP).min(media.duration);
-        let cache_file = folder.join(format!("{path_id:016x}-{index}.json"));
-        let cached = fs::read(&cache_file)
+        let chunk = Chunk::new(index, media.duration, &folder, path_id);
+        let cached = fs::read(&chunk.cache)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .filter(|entry| entry["key"] == key);
-        let entry = if let Some(entry) = cached {
-            entry
-        } else {
-            media::checked(
-                media::ffmpeg()
-                    .args([
-                        "-nostdin",
-                        "-v",
-                        "error",
-                        "-y",
-                        "-ss",
-                        &media::seconds(origin),
-                        "-i",
-                    ])
-                    .arg(&media.path)
-                    .args([
-                        "-t",
-                        &media::seconds(end - origin),
-                        "-map",
-                        "0:a:0",
-                        "-ar",
-                        "16000",
-                        "-ac",
-                        "1",
-                        "-c:a",
-                        "pcm_s16le",
-                    ])
-                    .arg(&wav),
-            )?;
-            media::checked(
-                runtime::command(&cli)
-                    .arg("-m")
-                    .arg(&model)
-                    .arg("-f")
-                    .arg(&wav)
-                    .args([
-                        "-l",
-                        "zh",
-                        "-ng",
-                        "-ojf",
-                        "-np",
-                        "-nfa",
-                        "-dtw",
-                        "small",
-                        "--prompt",
-                        "以下为简体中文的普通话转录。",
-                    ])
-                    .arg("-of")
-                    .arg(&output),
-            )?;
-            let bytes = fs::read(output.with_extension("json")).map_err(|err| err.to_string())?;
-            let transcript: Value =
-                keyword_mute::decode_transcript(&bytes).map_err(|err| err.to_string())?;
-            keyword_mute::segments(&transcript, origin, end)?;
-            let entry = json!({"key":key,"result":transcript});
-            let mut pending =
-                tempfile::NamedTempFile::new_in(&folder).map_err(|err| err.to_string())?;
-            pending
-                .write_all(entry.to_string().as_bytes())
-                .map_err(|err| err.to_string())?;
-            pending
-                .persist(&cache_file)
-                .map_err(|err| err.to_string())?;
-            entry
-        };
-        result.extend(keyword_mute::segments(&entry["result"], origin, end)?);
-        progress(index + 1, total);
+        if let Some(entry) = cached {
+            result.extend(keyword_mute::segments(
+                &entry["result"],
+                chunk.origin,
+                chunk.end,
+            )?);
+            progress(chunk.through, newly_recognized);
+            index += 1;
+            continue;
+        }
+
+        let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+        let mut batch = vec![chunk];
+        for following in (index + 1..total).take(BATCH_SIZE - 1) {
+            let chunk = Chunk::new(following, media.duration, &folder, path_id);
+            if chunk.cache.is_file() {
+                break;
+            }
+            batch.push(chunk);
+        }
+        for chunk in &batch {
+            if pause.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            chunk.extract(media, dir.path())?;
+        }
+        if pause.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let finished = recognize_batch(&cli, &model, dir.path(), &batch, pause, |chunk, event| {
+            let through = match event {
+                RecognitionEvent::Progress(at) => at,
+                RecognitionEvent::Complete => {
+                    result.extend(chunk.save(dir.path(), &key)?);
+                    chunk.through
+                }
+            };
+            let analyzed = newly_recognized + through - chunk.start;
+            if matches!(event, RecognitionEvent::Complete) {
+                newly_recognized = analyzed;
+            }
+            progress(through, analyzed);
+            Ok(())
+        })?;
+        if !finished {
+            return Ok(None);
+        }
+        index += batch.len() as u64;
     }
     Ok(Some(result))
 }
@@ -194,16 +353,80 @@ mod tests {
 
     #[test]
     #[ignore = "requires local Whisper and the real Mandarin sales clip"]
+    fn batch_pauses_after_saving_current_chunk() {
+        let source =
+            PathBuf::from(env::var_os("OPENCUT_TEST_MEDIA").expect("provide the sales clip"));
+        let media = Media::open(source).unwrap();
+        let (cli, model, _) = configuration().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path();
+        let first = Chunk::new(0, 5_000, folder, 0);
+        let second = Chunk {
+            index: 1,
+            cache: folder.join("second.json"),
+            ..Chunk::new(0, 5_000, folder, 0)
+        };
+        let batch = [first, second];
+        for chunk in &batch {
+            chunk.extract(&media, folder).unwrap();
+        }
+        let paused = AtomicBool::new(false);
+        let key = json!("pause smoke test");
+        let complete = recognize_batch(&cli, &model, folder, &batch, &paused, |chunk, event| {
+            if matches!(event, RecognitionEvent::Complete) {
+                chunk.save(folder, &key)?;
+                paused.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(!complete);
+        let saved_first = fs::read(&batch[0].cache).unwrap();
+        assert!(!batch[1].cache.exists());
+        // Start the unfinished input again and keep the saved first segment.
+        paused.store(false, Ordering::Relaxed);
+        assert!(
+            recognize_batch(
+                &cli,
+                &model,
+                folder,
+                &batch[1..],
+                &paused,
+                |chunk, event| {
+                    if matches!(event, RecognitionEvent::Complete) {
+                        chunk.save(folder, &key)?;
+                    }
+                    Ok(())
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(fs::read(&batch[0].cache).unwrap(), saved_first);
+        assert!(batch[1].cache.is_file());
+    }
+
+    #[test]
+    #[ignore = "requires local Whisper and the real Mandarin sales clip"]
     fn real_sales_clip() {
         let source =
             PathBuf::from(env::var_os("OPENCUT_TEST_MEDIA").expect("provide the sales clip"));
         let media = Media::open(source).unwrap();
         let paused = AtomicBool::new(false);
-        let transcript = transcribe(&media, &paused, |done, total| {
-            eprintln!("recognition {done}/{total}")
+        let mut updates = Vec::new();
+        let transcript = transcribe(&media, &paused, |position, newly_recognized| {
+            updates.push((position, newly_recognized));
+            eprintln!(
+                "recognized {position}/{} ms ({newly_recognized} ms new)",
+                media.duration
+            );
         })
         .unwrap()
         .unwrap();
+        assert_eq!(updates.last().unwrap().0, media.duration);
+        assert!(updates.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        if media.duration >= STEP && updates.iter().find(|update| update.0 >= STEP).unwrap().1 > 0 {
+            assert!(updates.iter().any(|update| (1..STEP).contains(&update.0)));
+        }
         let hits = keyword_mute::find(&keyword_mute::words("大米，小麦"), &transcript);
         assert!(
             hits.iter()
