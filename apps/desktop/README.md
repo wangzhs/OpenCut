@@ -8,6 +8,14 @@ Built with [GPUI](https://www.gpui.rs).
 
 安装包适用于 Windows 10（1903 或更新版本）和 Windows 11 的 x64 系统，随包提供 FFmpeg、whisper.cpp 和多语言 Whisper Small。模型约 465 MiB，安装完成后可以离线查找关键词、试听和导出。安装器将程序和内置依赖放入当前用户的本地应用目录。卸载后词表和转录缓存仍保存在用户配置及缓存目录中。
 
+在 Windows 上本地打包时，可从另一台电脑拷贝完整的 `ggml-small.bin`。将它放到仓库的 `target/keyword-mute-model/ggml-small.bin`，或启动打包脚本时传入模型路径。
+
+```powershell
+pwsh -File .\apps\desktop\windows\package.ps1 -ModelPath 'D:\模型\ggml-small.bin'
+```
+
+打包脚本按 SHA-256 校验本地模型，并将它放入安装包。本地模型缺失且未指定路径时，脚本将校验通过的下载保存到 `target/keyword-mute-model/`，供下次打包复用。Windows 用户只需要安装包。模型文件保存在构建目录中，无需加入 Git。
+
 ## 关键词消音
 
 桌面端按三步打开操作页面：
