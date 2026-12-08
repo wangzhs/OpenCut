@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use gpui::{
     App, AppContext, Application, Bounds, SharedString, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
@@ -7,8 +9,9 @@ mod components;
 mod keyword_mute;
 mod mute_media;
 mod mute_panel;
-mod panels;
+mod runtime;
 mod shell;
+mod speech;
 mod text_input;
 mod theme;
 
@@ -34,28 +37,25 @@ fn main() {
         }
     }
 
-    Application::new().run(|cx: &mut App| {
+    let source = std::env::args_os()
+        .skip(1)
+        .skip_while(|arg| arg != "--media")
+        .nth(1)
+        .map(std::path::PathBuf::from);
+    Application::new().run(move |cx: &mut App| {
         text_input::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(960.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some(SharedString::from("OpenCut")),
+                    title: Some(SharedString::from("魔法消音")),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Maximized(bounds)),
+                window_min_size: Some(size(px(880.), px(620.))),
                 ..Default::default()
             },
-            |window, cx| {
-                cx.new(|cx| {
-                    cx.observe_window_appearance(window, |_, window, _| {
-                        window.refresh();
-                    })
-                    .detach();
-
-                    Shell::new(cx)
-                })
-            },
+            move |window, cx| cx.new(|cx| Shell::new(source, window, cx)),
         )
         .expect("failed to open the main window");
     });

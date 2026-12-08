@@ -1,6 +1,6 @@
 use std::{f32::consts::PI, sync::OnceLock};
 
-use gpui::{rems, Hsla, Rems, Rgba, Window, WindowAppearance};
+use gpui::{Hsla, Rems, Rgba, Window, WindowAppearance, rems};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SemanticColors {
@@ -100,39 +100,39 @@ impl Theme {
     fn dark() -> Self {
         Self {
             colors: SemanticColors {
-                background: oklch(0.145, 0.0, 0.0),
-                foreground: oklch(0.985, 0.0, 0.0),
-                card: oklch(0.205, 0.0, 0.0),
-                card_foreground: oklch(0.985, 0.0, 0.0),
-                popover: oklch(0.205, 0.0, 0.0),
-                popover_foreground: oklch(0.985, 0.0, 0.0),
-                primary: oklch(0.922, 0.0, 0.0),
-                primary_foreground: oklch(0.205, 0.0, 0.0),
-                secondary: oklch(0.269, 0.0, 0.0),
-                secondary_foreground: oklch(0.985, 0.0, 0.0),
-                muted: oklch(0.269, 0.0, 0.0),
-                muted_foreground: oklch(0.708, 0.0, 0.0),
-                accent: oklch(0.269, 0.0, 0.0),
-                accent_foreground: oklch(0.985, 0.0, 0.0),
-                destructive: oklch(0.704, 0.191, 22.216),
+                background: gpui::rgb(0x16191f).into(),
+                foreground: gpui::rgb(0xeaf0f7).into(),
+                card: gpui::rgb(0x1e242d).into(),
+                card_foreground: gpui::rgb(0xeaf0f7).into(),
+                popover: gpui::rgb(0x242c37).into(),
+                popover_foreground: gpui::rgb(0xeaf0f7).into(),
+                primary: gpui::rgb(0x82b1ff).into(),
+                primary_foreground: gpui::rgb(0x101f36).into(),
+                secondary: gpui::rgb(0x303a49).into(),
+                secondary_foreground: gpui::rgb(0xeaf0f7).into(),
+                muted: gpui::rgb(0x121720).into(),
+                muted_foreground: gpui::rgb(0xaebdce).into(),
+                accent: gpui::rgb(0x263b58).into(),
+                accent_foreground: gpui::rgb(0xeaf0f7).into(),
+                destructive: gpui::rgb(0xf79297).into(),
                 border: oklch_with_alpha(1.0, 0.0, 0.0, 0.1),
                 input: oklch_with_alpha(1.0, 0.0, 0.0, 0.15),
-                ring: oklch(0.556, 0.0, 0.0),
-                chart_1: oklch(0.87, 0.0, 0.0),
-                chart_2: oklch(0.556, 0.0, 0.0),
-                chart_3: oklch(0.439, 0.0, 0.0),
-                chart_4: oklch(0.371, 0.0, 0.0),
-                chart_5: oklch(0.269, 0.0, 0.0),
-                sidebar: oklch(0.205, 0.0, 0.0),
-                sidebar_foreground: oklch(0.985, 0.0, 0.0),
-                sidebar_primary: oklch(0.488, 0.243, 264.376),
-                sidebar_primary_foreground: oklch(0.985, 0.0, 0.0),
-                sidebar_accent: oklch(0.269, 0.0, 0.0),
-                sidebar_accent_foreground: oklch(0.985, 0.0, 0.0),
+                ring: gpui::rgb(0xa4c6ff).into(),
+                chart_1: gpui::rgb(0x82b1ff).into(),
+                chart_2: gpui::rgb(0x65d0a0).into(),
+                chart_3: gpui::rgb(0x879bb3).into(),
+                chart_4: gpui::rgb(0xf4c978).into(),
+                chart_5: gpui::rgb(0x354354).into(),
+                sidebar: gpui::rgb(0x1a2029).into(),
+                sidebar_foreground: gpui::rgb(0xeaf0f7).into(),
+                sidebar_primary: gpui::rgb(0x82b1ff).into(),
+                sidebar_primary_foreground: gpui::rgb(0x101f36).into(),
+                sidebar_accent: gpui::rgb(0x263b58).into(),
+                sidebar_accent_foreground: gpui::rgb(0xeaf0f7).into(),
                 sidebar_border: oklch_with_alpha(1.0, 0.0, 0.0, 0.1),
-                sidebar_ring: oklch(0.556, 0.0, 0.0),
+                sidebar_ring: gpui::rgb(0xa4c6ff).into(),
             },
-            radius: rems(0.625),
+            radius: rems(0.45),
         }
     }
 }
@@ -143,7 +143,7 @@ pub trait ActiveTheme {
 
 impl ActiveTheme for Window {
     fn theme(&self) -> &Theme {
-        Theme::for_appearance(self.appearance())
+        Theme::for_appearance(WindowAppearance::Dark)
     }
 }
 
@@ -215,8 +215,14 @@ mod tests {
         let light = Theme::for_appearance(WindowAppearance::Light);
         let dark = Theme::for_appearance(WindowAppearance::Dark);
 
-        assert!(std::ptr::eq(light, Theme::for_appearance(WindowAppearance::VibrantLight)));
-        assert!(std::ptr::eq(dark, Theme::for_appearance(WindowAppearance::VibrantDark)));
+        assert!(std::ptr::eq(
+            light,
+            Theme::for_appearance(WindowAppearance::VibrantLight)
+        ));
+        assert!(std::ptr::eq(
+            dark,
+            Theme::for_appearance(WindowAppearance::VibrantDark)
+        ));
         assert_ne!(light.colors.background, dark.colors.background);
     }
 }

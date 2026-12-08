@@ -613,7 +613,7 @@ impl TextInput {
         Self {
             focus_handle: cx.focus_handle(),
             content: content.into(),
-            placeholder: "输入关键词，用逗号或空格分隔".into(),
+            placeholder: "输入一个关键词".into(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,

@@ -1,0 +1,18 @@
+Magic Mute uses FFmpeg, whisper.cpp and the multilingual Whisper Small model.
+
+FFmpeg Windows executables: BtbN FFmpeg-Builds, LGPL build, 2026-02-28.
+Distribution and build recipes:
+https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-02-28-12-59
+https://github.com/BtbN/FFmpeg-Builds
+FFmpeg source revision:
+https://github.com/FFmpeg/FFmpeg/tree/27b8d1a017
+
+whisper.cpp v1.8.3 is distributed under the MIT license. The Windows CLI embeds
+a UTF-8 application manifest so it can open files in Chinese directories.
+https://github.com/ggml-org/whisper.cpp/tree/v1.8.3
+
+The Whisper Small model is distributed under the MIT license.
+https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.bin
+https://github.com/openai/whisper
+
+The Microsoft Visual C++ runtime DLLs are Microsoft redistributable files.

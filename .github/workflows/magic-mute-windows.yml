@@ -1,0 +1,61 @@
+name: Magic Mute Windows installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/desktop/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.prototools'
+      - '.github/workflows/magic-mute-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: magic-mute-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure Rust and Windows SDK
+        shell: pwsh
+        run: |
+          $channel = (Select-String '^rust\s*=\s*"([^"]+)"' .prototools).Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup override set $channel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $sdk = Get-ChildItem $sdkBin -Directory |
+            Where-Object { (Test-Path "$($_.FullName)\x64\fxc.exe") -and (Test-Path "$($_.FullName)\x64\mt.exe") } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'Windows SDK tools were not found' }
+          "$($sdk.FullName)\x64" >> $env:GITHUB_PATH
+          "GPUI_FXC_PATH=$($sdk.FullName)\x64\fxc.exe" >> $env:GITHUB_ENV
+          'RUSTFLAGS=-C target-feature=+crt-static' >> $env:GITHUB_ENV
+
+      - name: Test and build desktop
+        shell: pwsh
+        run: |
+          cargo test --locked --release -p opencut-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release -p opencut-desktop
+
+      - name: Package and verify offline installation
+        shell: pwsh
+        run: ./apps/desktop/windows/package.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magic-mute-windows-x64
+          path: target/windows-installer/dist/*
+          compression-level: 0
+          if-no-files-found: error
