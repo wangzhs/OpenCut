@@ -4,7 +4,7 @@ Built with [GPUI](https://www.gpui.rs).
 
 ## Windows 安装
 
-在仓库的 Actions 中打开最近一次成功的 **Magic Mute Windows installer**，下载 `magic-mute-windows-x64` 并解压，双击「魔法消音-安装包.exe」。安装完成后从开始菜单打开「魔法消音」，也可在 Windows 的已安装应用中卸载。
+在仓库的 Actions 中打开最近一次成功的 **Magic Mute Windows installer**，下载 `magic-mute-windows-x64` 并解压，双击「魔法消音-安装包.exe」。安装后可从桌面或开始菜单打开「魔法消音」，运行时任务栏显示同一枚紫色消音图标。通过 Windows 的已安装应用卸载时，两个快捷方式都会移除。
 
 安装包适用于 Windows 10（1903 或更新版本）和 Windows 11 的 x64 系统，随包提供 FFmpeg、whisper.cpp 和多语言 Whisper Small。模型约 465 MiB，安装完成后可以离线查找关键词、试听和导出。安装器将程序和内置依赖放入当前用户的本地应用目录。卸载后词表和转录缓存仍保存在用户配置及缓存目录中。
 
@@ -15,6 +15,8 @@ pwsh -File .\apps\desktop\windows\package.ps1 -ModelPath 'D:\模型\ggml-small.b
 ```
 
 打包脚本按 SHA-256 校验本地模型，并将它放入安装包。本地模型缺失且未指定路径时，脚本将校验通过的下载保存到 `target/keyword-mute-model/`，供下次打包复用。Windows 用户只需要安装包。模型文件保存在构建目录中，无需加入 Git。
+
+重新打包前，用 `cargo build --locked --release -p opencut-desktop` 生成带图标的程序。默认打包只生成安装文件。CI 在独立 Windows 环境中使用 `-VerifyInstallation` 安装后检查快捷方式，并验证卸载。
 
 ## 关键词消音
 

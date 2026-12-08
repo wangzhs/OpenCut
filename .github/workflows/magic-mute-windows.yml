@@ -51,7 +51,7 @@ jobs:
 
       - name: Package and verify offline installation
         shell: pwsh
-        run: ./apps/desktop/windows/package.ps1
+        run: ./apps/desktop/windows/package.ps1 -VerifyInstallation
 
       - uses: actions/upload-artifact@v4
         with:

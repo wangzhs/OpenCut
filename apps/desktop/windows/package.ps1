@@ -1,4 +1,7 @@
-param([string]$ModelPath)
+param(
+    [string]$ModelPath,
+    [switch]$VerifyInstallation
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -81,6 +84,7 @@ curl.exe -fLsS --retry 3 'https://raw.githubusercontent.com/openai/whisper/v2025
 Copy-Item "$PSScriptRoot/third-party.txt" $licenses
 
 Copy-Item "$PSScriptRoot/installer.nsi" $work
+Copy-Item "$PSScriptRoot/magic-mute.ico" $work
 $makeNsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
 Push-Location $work
 try {
@@ -90,12 +94,30 @@ try {
 }
 
 $installer = Join-Path $dist '魔法消音-安装包.exe'
+$digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+"$digest  $(Split-Path $installer -Leaf)" | Set-Content "$dist/SHA256SUMS.txt" -Encoding utf8
+
+# Installation checks create and remove shortcuts in the current account.
+if (!$VerifyInstallation) { return }
+
 $install = Join-Path $work ('安装验证-' + [guid]::NewGuid().ToString('N'))
+$shortcuts = @('DesktopDirectory', 'Programs') | ForEach-Object {
+    Join-Path ([Environment]::GetFolderPath($_)) '魔法消音.lnk'
+}
+$installedApp = Join-Path $install 'MagicMute.exe'
 $app = $null
 try {
     # NSIS treats everything after /D= as the directory, including spaces.
     $result = Start-Process $installer -ArgumentList "/S /D=$install" -PassThru -Wait
     if ($result.ExitCode -ne 0) { throw "Installation failed ($($result.ExitCode))" }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($path in $shortcuts) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shortcut: $path" }
+        $shortcut = $shell.CreateShortcut($path)
+        if ($shortcut.TargetPath -ne $installedApp -or $shortcut.IconLocation -ne "$installedApp,0") {
+            throw "Invalid shortcut target or icon: $path"
+        }
+    }
     $installedFfmpeg = Join-Path $install 'tools/ffmpeg'
     $installedWhisper = Join-Path $install 'tools/whisper/whisper-cli.exe'
     $installedModel = Join-Path $install 'models/ggml-small.bin'
@@ -113,7 +135,7 @@ try {
     } finally {
         Pop-Location
     }
-    $app = Start-Process "$install/MagicMute.exe" -PassThru
+    $app = Start-Process $installedApp -PassThru
     for ($attempt = 0; $attempt -lt 30; $attempt++) {
         $app.Refresh()
         if ($app.HasExited -or $app.MainWindowHandle -ne 0) { break }
@@ -125,11 +147,11 @@ try {
     if (Test-Path "$install/Uninstall.exe") {
         # _?= runs the uninstaller in place so the CI job can wait for it.
         $result = Start-Process "$install/Uninstall.exe" -ArgumentList "/S _?=$install" -PassThru -Wait
-        if ($result.ExitCode -ne 0 -or (Test-Path "$install/MagicMute.exe")) {
+        if ($result.ExitCode -ne 0 -or (Test-Path $installedApp)) {
             throw 'Uninstall verification failed'
+        }
+        foreach ($path in $shortcuts) {
+            if (Test-Path -LiteralPath $path) { throw "Shortcut remained after uninstall: $path" }
         }
     }
 }
-
-$digest = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-"$digest  $(Split-Path $installer -Leaf)" | Set-Content "$dist/SHA256SUMS.txt" -Encoding utf8

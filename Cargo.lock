@@ -3572,6 +3572,7 @@ name = "opencut-desktop"
 version = "0.1.0"
 dependencies = [
  "dirs 5.0.1",
+ "embed-resource",
  "gpui",
  "serde_json",
  "tempfile",

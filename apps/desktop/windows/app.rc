@@ -1,0 +1,2 @@
+// GPUI loads the taskbar/window icon from resource ID 1.
+1 ICON "windows/magic-mute.ico"

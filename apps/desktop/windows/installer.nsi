@@ -10,6 +10,8 @@ SetCompress off
 !include "x64.nsh"
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "magic-mute.ico"
+!define MUI_UNICON "magic-mute.ico"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -27,7 +29,8 @@ FunctionEnd
 Section
   SetOutPath "$INSTDIR"
   File /r "payload\*"
-  CreateShortcut "$SMPROGRAMS\魔法消音.lnk" "$INSTDIR\MagicMute.exe"
+  CreateShortcut "$DESKTOP\魔法消音.lnk" "$INSTDIR\MagicMute.exe" "" "$INSTDIR\MagicMute.exe" 0
+  CreateShortcut "$SMPROGRAMS\魔法消音.lnk" "$INSTDIR\MagicMute.exe" "" "$INSTDIR\MagicMute.exe" 0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "魔法消音"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\MagicMute.exe"
@@ -38,6 +41,7 @@ Section
 SectionEnd
 
 Section "Uninstall"
+  Delete "$DESKTOP\魔法消音.lnk"
   Delete "$SMPROGRAMS\魔法消音.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   Delete "$INSTDIR\MagicMute.exe"
